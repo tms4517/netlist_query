@@ -64,9 +64,16 @@ not every vendor-specific flow can be translated automatically.
 
 ## Tools
 
-Both tools take `design_args`, a list of individual Slang command-line
-arguments, and `cwd`, the absolute working directory used to resolve relative
-paths. The optional `design_env` supplies file-list variables for one request
+Both tools require `top`, the configured top-level design module, separately
+from `design_args`, a list of individual Slang command-line arguments excluding
+`--top`. The server appends `--top <top>` and rejects top overrides in
+`design_args`; never choose a leaf module to work around an elaboration error.
+`cwd` is the absolute working directory used to resolve relative paths. For
+`query_netlist`, the optional `black_boxes` list appends Slang `--black-box`
+patterns for identified tech-cell or memory models that block elaboration,
+while preserving the design top. Black-boxing can cut connectivity through
+those models. `report_design` does not accept black-box patterns. The optional
+`design_env` supplies file-list variables for one request
 without changing the server's environment. A `timeout` in seconds defaults to
 300 and is limited to 3600. The
 response contains `ok`, the process exit code, stdout, stderr, and the invoked
@@ -94,7 +101,8 @@ and `...`); `find_regex` accepts a regular expression.
 
 `report_design` returns JSON ports, variables, or AST drivers (`kind` is
 `ports`, `variables`, or `drivers`), optionally filtered by `scope` and `name`.
-Use this to discover hierarchical names before requesting connectivity.
+Use the configured top to discover hierarchical names before requesting
+connectivity; do not elaborate a leaf as a substitute.
 
 ## Limits And Trust
 

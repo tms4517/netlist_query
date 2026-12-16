@@ -24,6 +24,23 @@ class ToolResult(TypedDict):
     command: list[str]
 
 
+def build_design_args(design_args: list[str], top: str,
+                      black_boxes: list[str] | None = None) -> list[str]:
+    if not top.strip():
+        raise ValueError("top must name the configured top-level design module")
+    if any(arg in {"--top", "-top", "--black-box"} or
+           arg.startswith(("--top=", "-top=", "--black-box="))
+           for arg in design_args):
+        raise ValueError("pass top and black_boxes as dedicated tool arguments")
+
+    result = [*design_args, "--top", top]
+    for pattern in black_boxes or []:
+        if not pattern.strip():
+            raise ValueError("black-box patterns must not be empty")
+        result.extend(["--black-box", pattern])
+    return result
+
+
 def run_tool(tool: str, arguments: list[str], cwd: str, timeout: int,
              design_env: dict[str, str] | None = None) -> ToolResult:
     if not 1 <= timeout <= 3600:
@@ -46,24 +63,29 @@ def query_netlist(
                     "drivers", "sensitivity", "constant_drivers", "path", "comb_loops"],
     design_args: list[str],
     cwd: str,
+    top: str,
     signal: str = "",
     destination: str = "",
     scope: str = "",
     name: str = "",
     timeout: int = 300,
     design_env: dict[str, str] | None = None,
+    black_boxes: list[str] | None = None,
 ) -> ToolResult:
-    """Query an elaborated RTL netlist. Supply Slang arguments, e.g. -F file --top top.
+    """Query an elaborated RTL netlist using the configured design top.
 
     For a workspace question, inspect the relevant synthesis, lint, or simulation
     setup to determine the top, sources, includes, defines, parameters and cwd.
     Resolve required file-list variables from workspace configuration and pass
-    them in design_env. Ask when a required design choice is ambiguous.
+    them in design_env. Never substitute a leaf module for the configured top.
+    Use black_boxes for identified tech-cell or memory models that prevent
+    elaboration; keep the configured top unchanged.
     signal is a hierarchical name (or pattern for find/find_regex); path uses
     signal as its start and destination as its endpoint. scope and name are
     optional upstream filters for supported node-listing queries. design_env
     supplies file-list variables for this request without changing the server environment.
     """
+    full_design_args = build_design_args(design_args, top, black_boxes)
     flags = {"find": "--find", "find_regex": "--find-regex", "fan_in": "--fan-in",
              "fan_out": "--fan-out", "drivers": "--drivers", "sensitivity": "--sensitivity",
              "constant_drivers": "--constant-drivers"}
@@ -86,7 +108,7 @@ def query_netlist(
         options += ["--scope", scope]
     if name:
         options += ["--name", name]
-    return run_tool("slang-netlist", [*design_args, *options], cwd, timeout, design_env)
+    return run_tool("slang-netlist", [*full_design_args, *options], cwd, timeout, design_env)
 
 
 @server.tool()
@@ -94,25 +116,27 @@ def report_design(
     kind: Literal["ports", "variables", "drivers"],
     design_args: list[str],
     cwd: str,
+    top: str,
     scope: str = "",
     name: str = "",
     timeout: int = 300,
     design_env: dict[str, str] | None = None,
+    black_boxes: list[str] | None = None,
 ) -> ToolResult:
     """Report elaborated ports, variables, or AST drivers as JSON.
 
-    Discover the design configuration from the active workspace's synthesis,
-    lint, simulation, or build files when it is not supplied by the user.
-    scope and name accept upstream glob patterns. design_args are Slang CLI
-    arguments, cwd controls relative file-list and source paths, and design_env
-    supplies file-list variables for this request.
+    Use the configured top-level design module; never substitute a leaf module.
+    scope and name accept upstream glob patterns.
+    design_args are Slang CLI arguments excluding --top, cwd controls relative
+    file-list and source paths, and design_env supplies file-list variables.
     """
+    full_design_args = build_design_args(design_args, top)
     options = [f"--{kind}", "--format", "json"]
     if scope:
         options += ["--scope", scope]
     if name:
         options += ["--name", name]
-    return run_tool("slang-report", [*design_args, *options], cwd, timeout, design_env)
+    return run_tool("slang-report", [*full_design_args, *options], cwd, timeout, design_env)
 
 
 if __name__ == "__main__":
