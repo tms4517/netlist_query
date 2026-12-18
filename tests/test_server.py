@@ -189,6 +189,29 @@ class ClockCrossingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "save-netlist"):
             server.clock_crossings(["--save-netlist", "x.json"], ".", "cdc")
 
+    def test_saved_netlist_is_loaded_without_compiling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "cdc.sv"
+            source.write_text(CDC_DESIGN)
+            saved = server.run_tool("slang-netlist", [os.fspath(source), "--top", "cdc",
+                                                      "--save-netlist", "cdc.json"],
+                                    directory, 60)
+            self.assertTrue(saved["ok"], saved)
+            with patch.object(server.subprocess, "run") as run:
+                result = server.clock_crossings(["--load-netlist", "cdc.json"], directory, "cdc")
+                again = server.clock_crossings(["--load-netlist=cdc.json"], directory, "cdc")
+            run.assert_not_called()
+            missing = server.clock_crossings(["--load-netlist", "none.json"], directory, "cdc")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual({c["destination"] for c in result["crossings"]},
+                         {"cdc.u_sync.m", "cdc.b_mix"})
+        self.assertEqual(again["crossings"], result["crossings"])
+        self.assertFalse(missing["ok"])
+        self.assertIn("cannot read netlist", missing["error"])
+        with self.assertRaisesRegex(ValueError, "saved netlist"):
+            server.clock_crossings(["--load-netlist", "cdc.json"], ".", "cdc",
+                                   black_boxes=["ram*"])
+
 
 if __name__ == "__main__":
     unittest.main()

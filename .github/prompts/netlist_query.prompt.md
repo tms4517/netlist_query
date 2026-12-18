@@ -20,7 +20,8 @@ fails, report the diagnostic and ask before falling back to RTL sources.
 `report_design` requires RTL source inputs; it cannot query a saved graph.
 
 **Clock-domain crossings:** For any CDC question, call `clock_crossings` first
-with the same design settings. It assigns every register a root clock and lists
+with the same design settings; with a dumped graph (`--load-netlist`) it reads
+the JSON directly without compiling. It assigns every register a root clock and lists
 every register fed by a register on another clock, so do not guess crossings
 from signal names. Report its `clocks` and `summary`, then
 use `query_netlist` `path` only to explain specific crossings. If `clocks`

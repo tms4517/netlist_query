@@ -107,8 +107,11 @@ and `...`); `find_regex` accepts a regular expression.
 Use the configured top to discover hierarchical names before requesting
 connectivity; do not elaborate a leaf as a substitute.
 
-`clock_crossings` builds the netlist once (it accepts `--load-netlist`) and
-lists every register fed by a register on a different clock. Each register's
+`clock_crossings` lists every register fed by a register on a different
+clock. With `--load-netlist <json>` in `design_args` the server reads the
+dumped graph directly in Python and keeps it in memory until the file changes,
+so nothing is compiled; otherwise it builds the netlist from RTL once per call.
+Each register's
 clock is traced back through ports, buffers, gates and muxes to its root (a
 top input, an undriven/black-box output, or a generating register). Async
 resets, clock-gate enables and mux selects are told apart from clocks because
@@ -126,3 +129,13 @@ By default each request recompiles the design which takes time. Instead, create
 a github action that on every push to main rebuilds the netlist and stores it in
 an area accessible to all users of the design. Every request then simply needs
 to load the design.
+
+```sh
+slang-netlist -f design.f --top design_top --save-netlist /shared/design_top.json
+```
+
+Then pass `["--load-netlist", "/shared/design_top.json"]` as `design_args`.
+`query_netlist` loads and traverses it in `slang-netlist`; `clock_crossings`
+reads it directly in Python. Dump with the same `slang-netlist` release the
+server uses, since the JSON format is versioned. `report_design` still needs
+RTL sources.

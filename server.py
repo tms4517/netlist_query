@@ -292,6 +292,31 @@ def analyze_clock_crossings(graph: dict[str, Any], limit: int) -> dict[str, Any]
             "crossings": crossings[:limit], "truncated": len(crossings) > limit}
 
 
+def saved_netlist(design_args: list[str]) -> str:
+    for index, arg in enumerate(design_args):
+        if arg == "--load-netlist" and index + 1 < len(design_args):
+            return design_args[index + 1]
+        if arg.startswith("--load-netlist="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+_graph_cache: dict[Path, tuple[tuple[int, int], dict[str, Any]]] = {}
+
+
+def load_graph(path: Path) -> dict[str, Any]:
+    stat = path.stat()
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _graph_cache.get(path)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    graph = json.loads(path.read_text())
+    # Keep only the latest dump to bound memory.
+    _graph_cache.clear()
+    _graph_cache[path] = (stamp, graph)
+    return graph
+
+
 @server.tool()
 def clock_crossings(
     design_args: list[str],
@@ -312,9 +337,11 @@ def clock_crossings(
     register, the source-clock registers converging on it (source_count, first
     20 names; more than one usually means a multi-bit or reconvergent
     crossing), and whether it lands on a data or a clock/reset pin. summary counts all
-    crossings per clock pair; crossings is capped at limit. Use the same
-    design_args, cwd, top and design_env as query_netlist (a --load-netlist
-    graph is accepted); then use query_netlist path to inspect a crossing.
+    crossings per clock pair; crossings is capped at limit. Prefer a dumped
+    graph: pass --load-netlist <json> in design_args and the server reads it
+    directly (cached until the file changes) without recompiling. Otherwise
+    use the same design_args, cwd, top and design_env as query_netlist. Then
+    use query_netlist path to inspect a crossing.
     Black-boxed clock cells start a new clock at their outputs, so avoid
     black-boxing clock buffers, gates and muxes. Source-level structural
     result; it does not recognise synchronizers or replace a CDC sign-off tool.
@@ -323,13 +350,26 @@ def clock_crossings(
         raise ValueError("limit must be positive")
     if any(arg == "--save-netlist" or arg.startswith("--save-netlist=") for arg in design_args):
         raise ValueError("clock_crossings manages --save-netlist itself")
+    empty = {"registers": 0, "clocks": [], "unclocked": [], "summary": [],
+             "crossings": [], "truncated": False}
+    saved = saved_netlist(design_args)
+    if saved:
+        if black_boxes:
+            raise ValueError("black_boxes cannot be applied to a saved netlist")
+        build_design_args(design_args, top)
+        path = (Path(cwd) / saved).resolve()
+        process = {"ok": True, "exit_code": None, "stderr": "", "error": None,
+                   "command": ["load", os.fspath(path)]}
+        try:
+            graph = load_graph(path)
+        except (OSError, ValueError) as error:
+            return {**process, **empty, "ok": False, "error": f"cannot read netlist: {error}"}
+        return {**process, **analyze_clock_crossings(graph, limit)}
     with tempfile.TemporaryDirectory() as directory:
         graph_file = Path(directory) / "netlist.json"
         result = run_tool("slang-netlist", [*build_design_args(design_args, top, black_boxes),
                                             "--save-netlist", os.fspath(graph_file)],
                           cwd, timeout, design_env)
-        empty = {"registers": 0, "clocks": [], "unclocked": [], "summary": [],
-                 "crossings": [], "truncated": False}
         process = {key: result[key] for key in ("ok", "exit_code", "stderr", "error", "command")}
         if not result["ok"]:
             return {**process, **empty}
