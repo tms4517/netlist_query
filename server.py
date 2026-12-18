@@ -105,8 +105,8 @@ def query_netlist(
     supplies file-list variables for this request without changing the server environment.
     If the server has NETLIST_QUERY_NETLIST configured and a dump exists for top,
     that dump is loaded instead of compiling design_args (command shows
-    --load-netlist). The dump reflects main; set use_saved_netlist false when the
-    question is about RTL edits in the workspace.
+    --load-netlist), so design_args may be empty. Leave use_saved_netlist true
+    unless the user explicitly asks to analyse RTL changes not yet on main.
     """
     design_args, configured = configured_netlist(design_args, top, cwd, use_saved_netlist)
     full_design_args = build_design_args(design_args, top, None if configured else black_boxes)
@@ -360,8 +360,9 @@ def clock_crossings(
     crossings per clock pair; crossings is capped at limit. Prefer a dumped
     graph: pass --load-netlist <json> in design_args and the server reads it
     directly (cached until the file changes) without recompiling; a dump
-    configured with NETLIST_QUERY_NETLIST is used automatically unless
-    use_saved_netlist is false. Otherwise
+    configured with NETLIST_QUERY_NETLIST is used automatically (design_args
+    may then be empty) unless use_saved_netlist is false; leave it true unless
+    the user explicitly asks to analyse RTL changes not yet on main. Otherwise
     use the same design_args, cwd, top and design_env as query_netlist. Then
     use query_netlist path to inspect a crossing.
     Black-boxed clock cells start a new clock at their outputs, so avoid

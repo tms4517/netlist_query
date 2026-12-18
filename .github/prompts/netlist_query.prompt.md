@@ -12,19 +12,20 @@ Pass it through the MCP `top` argument. Never switch to a leaf/block module to
 avoid compile errors or make a query succeed. If the project top is ambiguous,
 ask a focused question rather than silently changing hierarchy.
 
-**Saved-graph preference:** If the user provides a serialized `slang-netlist`
-graph, prefer loading it for `query_netlist` instead of recompiling the RTL. Add
-`--load-netlist <path>` to `design_args` and still pass the required MCP `top`
-and an absolute `cwd`. Do not pass the JSON path as a source file. If loading
-fails, report the diagnostic and ask before falling back to RTL sources.
-`report_design` requires RTL source inputs; it cannot query a saved graph.
-
-**Configured dump:** If the server was started with `NETLIST_QUERY_NETLIST`,
-`query_netlist` and `clock_crossings` load that dump for the requested `top`
-automatically, whatever `design_args` say; the returned `command` shows the
-dump path when this happened. The dump reflects main. When the question is
-about RTL edits in the workspace, pass `use_saved_netlist: false` to compile
-the sources instead, and say which was used.
+**Saved netlist first:** The server may be configured with a saved netlist for
+each top, built from main. `query_netlist` and `clock_crossings` then answer
+from it and ignore `design_args`, so once you know the top, call them with
+`design_args: []` before working out any compile settings. The returned
+`command` shows the saved netlist's path when it was used; only if it was not
+(the call fails for lack of sources) follow steps 1 and 2 to derive compile
+settings. Never pass `use_saved_netlist: false` unless the user explicitly asks
+to analyse RTL changes that are not yet on main; a question about "the design"
+or "the workspace" is not such a request. If the user gives a path to a saved
+graph, pass `--load-netlist <path>` in `design_args`; if it fails to load,
+report the diagnostic and ask before compiling RTL. `report_design` cannot use
+a saved netlist and always compiles the RTL, so resolve signal names with
+`find` or `find_regex` and use `report_design` only for declared types and
+widths.
 
 **Clock-domain crossings:** For any CDC question, call `clock_crossings` first
 with the same design settings; with a dumped graph (`--load-netlist`) it reads
