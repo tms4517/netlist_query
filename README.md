@@ -64,6 +64,9 @@ not every vendor-specific flow can be translated automatically.
 
 ## Tools
 
+For the upstream `slang-netlist` CLI, graph model, Python bindings, and
+limitations, see the local [Slang Netlist user guide](docs/slang-netlist-user-guide.md).
+
 Both tools require `top`, the configured top-level design module, separately
 from `design_args`, a list of individual Slang command-line arguments excluding
 `--top`. The server appends `--top <top>` and rejects top overrides in
