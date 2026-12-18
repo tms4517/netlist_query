@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from typing import Any, Literal
@@ -88,6 +89,7 @@ def query_netlist(
     timeout: int = 300,
     design_env: dict[str, str] | None = None,
     black_boxes: list[str] | None = None,
+    use_saved_netlist: bool = True,
 ) -> ToolResult:
     """Query an elaborated RTL netlist using the configured design top.
 
@@ -101,8 +103,13 @@ def query_netlist(
     signal as its start and destination as its endpoint. scope and name are
     optional upstream filters for supported node-listing queries. design_env
     supplies file-list variables for this request without changing the server environment.
+    If the server has NETLIST_QUERY_NETLIST configured and a dump exists for top,
+    that dump is loaded instead of compiling design_args (command shows
+    --load-netlist). The dump reflects main; set use_saved_netlist false when the
+    question is about RTL edits in the workspace.
     """
-    full_design_args = build_design_args(design_args, top, black_boxes)
+    design_args, configured = configured_netlist(design_args, top, cwd, use_saved_netlist)
+    full_design_args = build_design_args(design_args, top, None if configured else black_boxes)
     flags = {"find": "--find", "find_regex": "--find-regex", "fan_in": "--fan-in",
              "fan_out": "--fan-out", "drivers": "--drivers", "sensitivity": "--sensitivity",
              "constant_drivers": "--constant-drivers"}
@@ -301,6 +308,18 @@ def saved_netlist(design_args: list[str]) -> str:
     return ""
 
 
+def configured_netlist(design_args: list[str], top: str, cwd: str,
+                       use_saved_netlist: bool) -> tuple[list[str], bool]:
+    template = os.environ.get("NETLIST_QUERY_NETLIST", "")
+    if (not use_saved_netlist or not template or saved_netlist(design_args)
+            or not re.fullmatch(r"[\w$]+", top)):
+        return design_args, False
+    path = Path(cwd) / template.replace("{top}", top)
+    if not path.is_file():
+        return design_args, False
+    return ["--load-netlist", os.fspath(path)], True
+
+
 _graph_cache: dict[Path, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 
@@ -326,6 +345,7 @@ def clock_crossings(
     timeout: int = 600,
     design_env: dict[str, str] | None = None,
     black_boxes: list[str] | None = None,
+    use_saved_netlist: bool = True,
 ) -> CrossingResult:
     """Exhaustively list registers fed by a register on a different clock.
 
@@ -339,7 +359,9 @@ def clock_crossings(
     crossing), and whether it lands on a data or a clock/reset pin. summary counts all
     crossings per clock pair; crossings is capped at limit. Prefer a dumped
     graph: pass --load-netlist <json> in design_args and the server reads it
-    directly (cached until the file changes) without recompiling. Otherwise
+    directly (cached until the file changes) without recompiling; a dump
+    configured with NETLIST_QUERY_NETLIST is used automatically unless
+    use_saved_netlist is false. Otherwise
     use the same design_args, cwd, top and design_env as query_netlist. Then
     use query_netlist path to inspect a crossing.
     Black-boxed clock cells start a new clock at their outputs, so avoid
@@ -352,9 +374,10 @@ def clock_crossings(
         raise ValueError("clock_crossings manages --save-netlist itself")
     empty = {"registers": 0, "clocks": [], "unclocked": [], "summary": [],
              "crossings": [], "truncated": False}
+    design_args, configured = configured_netlist(design_args, top, cwd, use_saved_netlist)
     saved = saved_netlist(design_args)
     if saved:
-        if black_boxes:
+        if black_boxes and not configured:
             raise ValueError("black_boxes cannot be applied to a saved netlist")
         build_design_args(design_args, top)
         path = (Path(cwd) / saved).resolve()

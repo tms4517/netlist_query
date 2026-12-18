@@ -134,7 +134,22 @@ to load the design.
 slang-netlist -f design.f --top design_top --save-netlist /shared/design_top.json
 ```
 
-Then pass `["--load-netlist", "/shared/design_top.json"]` as `design_args`.
+Point the server at the dumps once, in its MCP server entry, so agents use
+them without being told:
+
+```json
+"env": { "NETLIST_QUERY_NETLIST": "/shared/{top}.json" }
+```
+
+`{top}` is replaced by the requested top; a plain path without it serves a
+single design. When that file exists, `query_netlist` and `clock_crossings`
+load it instead of compiling `design_args` and ignore `black_boxes`; the
+returned `command` shows the dump path. If it does not exist they compile the
+RTL as usual. The dump reflects main, so pass `use_saved_netlist: false` to
+compile the workspace sources instead.
+
+Without that setting, pass `["--load-netlist", "/shared/design_top.json"]` as
+`design_args`.
 `query_netlist` loads and traverses it in `slang-netlist`; `clock_crossings`
 reads it directly in Python. Dump with the same `slang-netlist` release the
 server uses, since the JSON format is versioned. `report_design` still needs

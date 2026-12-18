@@ -47,6 +47,30 @@ class LaunchTest(unittest.TestCase):
             server.query_netlist("find", ["--top", "leaf"], ".", top="soc_top",
                                  signal="soc_top.*")
 
+    def test_configured_netlist_replaces_design_args(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dump = Path(directory) / "soc_top.json"
+            dump.write_text("{}")
+            template = os.path.join(directory, "{top}.json")
+
+            def arguments(top, **options):
+                with patch.object(server.subprocess, "run") as run:
+                    run.return_value.returncode = 0
+                    run.return_value.stdout = ""
+                    run.return_value.stderr = ""
+                    server.query_netlist("find", ["-F", "sources.f"], ".", top=top,
+                                         signal="x", black_boxes=["ram*"], **options)
+                return run.call_args.args[0][1:]
+
+            with patch.dict(os.environ, {"NETLIST_QUERY_NETLIST": template}):
+                self.assertEqual(arguments("soc_top"), [
+                    "--load-netlist", os.fspath(dump), "--top", "soc_top",
+                    "--find", "x", "--format", "json"])
+                self.assertEqual(arguments("soc_top", use_saved_netlist=False)[:2],
+                                 ["-F", "sources.f"])
+                self.assertEqual(arguments("other_top")[:2], ["-F", "sources.f"])
+            self.assertEqual(arguments("soc_top")[:2], ["-F", "sources.f"])
+
     def test_missing_executable_and_timeout_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(server, "BIN_DIR", Path(directory)):
@@ -200,7 +224,12 @@ class ClockCrossingTest(unittest.TestCase):
             with patch.object(server.subprocess, "run") as run:
                 result = server.clock_crossings(["--load-netlist", "cdc.json"], directory, "cdc")
                 again = server.clock_crossings(["--load-netlist=cdc.json"], directory, "cdc")
+                template = os.path.join(directory, "{top}.json")
+                with patch.dict(os.environ, {"NETLIST_QUERY_NETLIST": template}):
+                    configured = server.clock_crossings([os.fspath(source)], directory, "cdc",
+                                                        black_boxes=["ram*"])
             run.assert_not_called()
+            self.assertEqual(configured["crossings"], result["crossings"])
             missing = server.clock_crossings(["--load-netlist", "none.json"], directory, "cdc")
         self.assertTrue(result["ok"], result)
         self.assertEqual({c["destination"] for c in result["crossings"]},

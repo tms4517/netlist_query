@@ -22,6 +22,13 @@ graph cannot be loaded; report the diagnostic and ask whether to use the RTL
 sources instead. This applies only to `query_netlist`; `report_design` requires
 the RTL source inputs.
 
+**Configured dump:** If the server was started with `NETLIST_QUERY_NETLIST`,
+`query_netlist` and `clock_crossings` load that dump for the requested `top`
+automatically, whatever `design_args` say; the returned `command` shows the
+dump path when this happened. The dump reflects main. When the question is
+about RTL edits in the workspace, pass `use_saved_netlist: false` to compile
+the sources instead, and say which was used.
+
 **Clock-domain crossings:** For any CDC question, call `clock_crossings` first
 with the same design settings; with a dumped graph (`--load-netlist`) it reads
 the JSON directly without compiling. It assigns every register a root clock and lists
