@@ -19,10 +19,14 @@ and an absolute `cwd`. Do not pass the JSON path as a source file. If loading
 fails, report the diagnostic and ask before falling back to RTL sources.
 `report_design` requires RTL source inputs; it cannot query a saved graph.
 
-**CDC limitation:** The MCP exposes no dedicated CDC-analysis action. Do not
-claim an exhaustive CDC-path analysis from connectivity queries alone; state
-this limitation and report only crossings that the available queries can
-establish.
+**Clock-domain crossings:** For any CDC question, call `clock_crossings` first
+with the same design settings. It assigns every register a root clock and lists
+every register fed by a register on another clock, so do not guess crossings
+from signal names. Report its `clocks` and `summary`, then
+use `query_netlist` `path` only to explain specific crossings. If `clocks`
+looks wrong (one physical clock split by a black-boxed clock cell, or a clock
+merged with a mux select), say so. It is a structural RTL check: it does not
+recognise synchronizers and is not CDC sign-off.
 
 1. Inspect the active workspace and any relevant open file or selection to identify the design and signal. Search nearby synthesis, lint, simulation, and build configurations for the appropriate top module, source file list, working directory, include paths, defines, parameters, and library inputs. Prefer the configuration for the requested IP and preserve file-list ordering and relative-path semantics. Follow nested file lists and referenced configuration as needed.
 2. Translate the relevant configuration into the required MCP `top` argument, Slang-compatible `design_args` (excluding `--top`), an absolute `cwd`, and, when needed, a per-request `design_env` mapping for file-list variables. Infer variable values from the workspace and its checked-in configuration when supported by evidence; do not require the user to set environment variables. Do not invent missing paths, defines, or parameters, or run project scripts just to discover their settings. If tech cells or TSMC memory models prevent `query_netlist` elaboration, pass `black_boxes` patterns grounded in the file list/library names; do not change `top`. `report_design` has no black-box option, so report its diagnostics instead of substituting a leaf top. If a necessary choice remains ambiguous, ask a focused question.

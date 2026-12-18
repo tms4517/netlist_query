@@ -76,7 +76,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    self.assertEqual({tool.name for tool in tools.tools}, {"query_netlist", "report_design"})
+                    self.assertEqual({tool.name for tool in tools.tools},
+                                     {"query_netlist", "report_design", "clock_crossings"})
                     query_tool = next(tool for tool in tools.tools if tool.name == "query_netlist")
                     self.assertIn("workspace", query_tool.description)
                     self.assertIn("design_env", query_tool.inputSchema["properties"])
@@ -134,6 +135,60 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(result.isError, result)
                     self.assertTrue(result.structuredContent["ok"], result)
                     self.assertIn("example.a", json.dumps(json.loads(result.structuredContent["stdout"])))
+
+
+CDC_DESIGN = """
+module sync2(input logic clk, input logic d, output logic q);
+  logic m;
+  always_ff @(posedge clk) begin
+    m <= d;
+    q <= m;
+  end
+endmodule
+
+module cdc(input logic clk_a, input logic clk_b, input logic rst_n, input logic din,
+           input logic en, output logic dout, output logic mixed, output logic gated);
+  logic a_q, a2_q, b_mix, clk_b_buf, en_q, clk_b_gated, g_q;
+  assign clk_b_buf = clk_b;
+  assign clk_b_gated = clk_b & en_q;
+  always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) begin a_q <= 1'b0; a2_q <= 1'b0; end
+    else begin a_q <= din; a2_q <= ~din; end
+  sync2 u_sync(.clk(clk_b_buf), .d(a_q), .q(dout));
+  always_ff @(posedge clk_b) begin
+    en_q <= en;
+    b_mix <= a_q & a2_q;
+  end
+  always_ff @(posedge clk_b_gated) g_q <= en_q;
+  assign mixed = b_mix;
+  assign gated = g_q;
+endmodule
+"""
+
+
+class ClockCrossingTest(unittest.TestCase):
+    def test_crossings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "cdc.sv"
+            source.write_text(CDC_DESIGN)
+            result = server.clock_crossings([os.fspath(source)], directory, "cdc")
+            limited = server.clock_crossings([os.fspath(source)], directory, "cdc", limit=1)
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(len(limited["crossings"]), 1)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual({c["clock"]: c["registers"] for c in result["clocks"]},
+                         {"cdc.clk_a": 2, "cdc.clk_b": 5})
+        self.assertEqual(result["unclocked"], [])
+        crossings = {c["destination"]: c for c in result["crossings"]}
+        self.assertEqual(set(crossings), {"cdc.u_sync.m", "cdc.b_mix"})
+        self.assertEqual(crossings["cdc.u_sync.m"]["sources"], ["cdc.a_q"])
+        self.assertEqual(crossings["cdc.b_mix"]["source_count"], 2)
+        self.assertEqual(result["summary"], [{
+            "source_clock": "cdc.clk_a", "destination_clock": "cdc.clk_b",
+            "destinations": 2, "multi_source": 1, "clock_or_reset_pin": 0}])
+        with self.assertRaisesRegex(ValueError, "save-netlist"):
+            server.clock_crossings(["--save-netlist", "x.json"], ".", "cdc")
+
 
 if __name__ == "__main__":
     unittest.main()

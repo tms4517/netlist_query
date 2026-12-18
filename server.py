@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """MCP access to the upstream slang-netlist and slang-report CLIs."""
 
+from collections import defaultdict, deque
+import json
 import os
 from pathlib import Path
 import subprocess
-from typing import Literal
+import tempfile
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from typing_extensions import TypedDict
@@ -22,6 +25,20 @@ class ToolResult(TypedDict):
     stderr: str
     error: str | None
     command: list[str]
+
+
+class CrossingResult(TypedDict):
+    ok: bool
+    exit_code: int | None
+    stderr: str
+    error: str | None
+    command: list[str]
+    registers: int
+    clocks: list[dict[str, Any]]
+    unclocked: list[str]
+    summary: list[dict[str, Any]]
+    crossings: list[dict[str, Any]]
+    truncated: bool
 
 
 def build_design_args(design_args: list[str], top: str,
@@ -137,6 +154,190 @@ def report_design(
     if name:
         options += ["--name", name]
     return run_tool("slang-report", [*full_design_args, *options], cwd, timeout, design_env)
+
+
+def analyze_clock_crossings(graph: dict[str, Any], limit: int) -> dict[str, Any]:
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    files = graph.get("fileTable", [])
+    inputs: dict[int, list[dict]] = defaultdict(list)
+    outputs: dict[int, list[dict]] = defaultdict(list)
+    for edge in graph["edges"]:
+        if not edge.get("disabled"):
+            inputs[edge["target"]].append(edge)
+            outputs[edge["source"]].append(edge)
+    states = [i for i, node in nodes.items() if node["kind"] == "State"]
+
+    def is_data(edge: dict) -> bool:
+        return edge.get("edgeKind", "None") == "None"
+
+    def name(i: int) -> str:
+        return nodes[i].get("path") or f"<{nodes[i]['kind']} {i}>"
+
+    def location(i: int) -> str:
+        loc = nodes[i].get("location")
+        if not loc:
+            return ""
+        index = loc.get("fileIndex", -1)
+        source = files[index] if 0 <= index < len(files) else "?"
+        return f"{source}:{loc.get('line')}:{loc.get('column')}"
+
+    # Everything in some register's data fan-in; separates resets/enables from clocks.
+    data: set[int] = set()
+    stack = [e["source"] for s in states for e in inputs[s] if is_data(e)]
+    while stack:
+        i = stack.pop()
+        if i not in data:
+            data.add(i)
+            if nodes[i]["kind"] != "State":
+                stack.extend(e["source"] for e in inputs[i] if is_data(e))
+
+    root_cache: dict[int, frozenset[str]] = {}
+
+    def clock_roots(pin: int) -> frozenset[str]:
+        if pin in root_cache:
+            return root_cache[pin]
+        seen: set[int] = set()
+        found: set[int] = set()
+        stack = [pin]
+        while stack:
+            i = stack.pop()
+            if i in seen or nodes[i]["kind"] == "Constant":
+                continue
+            seen.add(i)
+            sources = [e["source"] for e in inputs[i] if is_data(e)]
+            if nodes[i]["kind"] == "State" or not sources:
+                found.add(i)
+            else:
+                stack.extend(sources)
+        undriven = {i for i in found if nodes[i]["kind"] != "State"}
+        # Prefer true clock sources over gate enables, mux selects and divider registers.
+        tiers = [undriven - data, undriven, found - data, found]
+        roots = next((tier for tier in tiers if tier), set())
+        root_cache[pin] = frozenset(name(i) for i in roots)
+        return root_cache[pin]
+
+    domain: dict[int, str] = {}
+    unclocked: list[str] = []
+    for s in states:
+        pins = {e["source"] for e in inputs[s] if not is_data(e)}
+        if len(pins) > 1:
+            pins = {p for p in pins if p not in data} or pins
+        roots = frozenset().union(*(clock_roots(p) for p in pins))
+        if roots:
+            domain[s] = " | ".join(sorted(roots))
+        elif name(s) not in unclocked:
+            unclocked.append(name(s))
+
+    by_domain: dict[str, list[int]] = defaultdict(list)
+    for s, clock in domain.items():
+        by_domain[clock].append(s)
+    found_crossings: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    targets: dict[tuple[str, str, str, str], set[int]] = defaultdict(set)
+    for clock, sources in by_domain.items():
+        seen: set[int] = set(sources)
+        queue = deque(e for s in sources for e in outputs[s])
+        while queue:
+            edge = queue.popleft()
+            i = edge["target"]
+            if nodes[i]["kind"] == "State":
+                target_clock = domain.get(i)
+                if target_clock and target_clock != clock:
+                    pin = "data" if is_data(edge) else "clock_or_reset"
+                    key = (clock, target_clock, name(i), pin)
+                    found_crossings.setdefault(key, {
+                        "source_clock": clock, "destination_clock": target_clock,
+                        "destination": name(i), "location": location(i), "pin": pin})
+                    targets[key].add(i)
+                continue
+            if is_data(edge) and i not in seen:
+                seen.add(i)
+                queue.extend(outputs[i])
+
+    # Collect every foreign-clock register converging on each destination.
+    for key, entry in found_crossings.items():
+        clock, _, _, pin = key
+        stack = [e["source"] for t in targets[key] for e in inputs[t]
+                 if is_data(e) == (pin == "data")]
+        seen = set()
+        sources: set[str] = set()
+        while stack:
+            i = stack.pop()
+            if i in seen:
+                continue
+            seen.add(i)
+            if nodes[i]["kind"] == "State":
+                if domain.get(i) == clock:
+                    sources.add(name(i))
+            else:
+                stack.extend(e["source"] for e in inputs[i] if is_data(e))
+        entry["source_count"] = len(sources)
+        entry["sources"] = sorted(sources)[:20]
+
+    crossings = sorted(found_crossings.values(), key=lambda c: (
+        c["source_clock"], c["destination_clock"], c["destination"], c["pin"]))
+    pairs: dict[tuple[str, str], dict[str, Any]] = {}
+    for c in crossings:
+        pair = pairs.setdefault((c["source_clock"], c["destination_clock"]), {
+            "source_clock": c["source_clock"], "destination_clock": c["destination_clock"],
+            "destinations": 0, "multi_source": 0, "clock_or_reset_pin": 0})
+        pair["destinations"] += 1
+        pair["multi_source"] += c["source_count"] > 1
+        pair["clock_or_reset_pin"] += c["pin"] == "clock_or_reset"
+    counts: dict[str, set[str]] = defaultdict(set)
+    for s, clock in domain.items():
+        counts[clock].add(name(s))
+    clocks = [{"clock": clock, "registers": len(regs)} for clock, regs in sorted(counts.items())]
+    return {"registers": len({name(s) for s in states}), "clocks": clocks,
+            "unclocked": unclocked, "summary": list(pairs.values()),
+            "crossings": crossings[:limit], "truncated": len(crossings) > limit}
+
+
+@server.tool()
+def clock_crossings(
+    design_args: list[str],
+    cwd: str,
+    top: str,
+    limit: int = 500,
+    timeout: int = 600,
+    design_env: dict[str, str] | None = None,
+    black_boxes: list[str] | None = None,
+) -> CrossingResult:
+    """Exhaustively list registers fed by a register on a different clock.
+
+    Builds the netlist once, assigns every register a clock by tracing its
+    clock pin back through ports, buffers, gates and muxes to the undriven
+    source (top input, black-box output or generating register), then walks
+    the combinational fan-out of every register to the next registers.
+    Each crossing reports source and destination clock, the destination
+    register, the source-clock registers converging on it (source_count, first
+    20 names; more than one usually means a multi-bit or reconvergent
+    crossing), and whether it lands on a data or a clock/reset pin. summary counts all
+    crossings per clock pair; crossings is capped at limit. Use the same
+    design_args, cwd, top and design_env as query_netlist (a --load-netlist
+    graph is accepted); then use query_netlist path to inspect a crossing.
+    Black-boxed clock cells start a new clock at their outputs, so avoid
+    black-boxing clock buffers, gates and muxes. Source-level structural
+    result; it does not recognise synchronizers or replace a CDC sign-off tool.
+    """
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    if any(arg == "--save-netlist" or arg.startswith("--save-netlist=") for arg in design_args):
+        raise ValueError("clock_crossings manages --save-netlist itself")
+    with tempfile.TemporaryDirectory() as directory:
+        graph_file = Path(directory) / "netlist.json"
+        result = run_tool("slang-netlist", [*build_design_args(design_args, top, black_boxes),
+                                            "--save-netlist", os.fspath(graph_file)],
+                          cwd, timeout, design_env)
+        empty = {"registers": 0, "clocks": [], "unclocked": [], "summary": [],
+                 "crossings": [], "truncated": False}
+        process = {key: result[key] for key in ("ok", "exit_code", "stderr", "error", "command")}
+        if not result["ok"]:
+            return {**process, **empty}
+        try:
+            graph = json.loads(graph_file.read_text())
+        except (OSError, ValueError) as error:
+            return {**process, **empty, "ok": False, "error": f"cannot read netlist: {error}"}
+    return {**process, **analyze_clock_crossings(graph, limit)}
 
 
 if __name__ == "__main__":

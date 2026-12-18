@@ -67,7 +67,7 @@ not every vendor-specific flow can be translated automatically.
 For the upstream `slang-netlist` CLI, graph model, Python bindings, and
 limitations, see the local [Slang Netlist user guide](docs/slang-netlist-user-guide.md).
 
-Both tools require `top`, the configured top-level design module, separately
+All tools require `top`, the configured top-level design module, separately
 from `design_args`, a list of individual Slang command-line arguments excluding
 `--top`. The server appends `--top <top>` and rejects top overrides in
 `design_args`; never choose a leaf module to work around an elaboration error.
@@ -106,6 +106,19 @@ and `...`); `find_regex` accepts a regular expression.
 `ports`, `variables`, or `drivers`), optionally filtered by `scope` and `name`.
 Use the configured top to discover hierarchical names before requesting
 connectivity; do not elaborate a leaf as a substitute.
+
+`clock_crossings` builds the netlist once (it accepts `--load-netlist`) and
+lists every register fed by a register on a different clock. Each register's
+clock is traced back through ports, buffers, gates and muxes to its root (a
+top input, an undriven/black-box output, or a generating register). Async
+resets, clock-gate enables and mux selects are told apart from clocks because
+they also feed register data. The result has `clocks` (register count per
+root), `unclocked`, `summary` (crossings per clock pair, including
+`multi_source` destinations fed by more than one source register), and
+`crossings` (destination, location, data or clock/reset pin, and converging
+source registers), capped by `limit` (default 500, `truncated` is set). It
+does not recognise synchronizers. Black-boxed clock cells start a new clock at
+their outputs. `timeout` defaults to 600.
 
 ## Recommended usage
 
