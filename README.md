@@ -107,16 +107,9 @@ and `...`); `find_regex` accepts a regular expression.
 Use the configured top to discover hierarchical names before requesting
 connectivity; do not elaborate a leaf as a substitute.
 
-## Limits And Trust
+## Recommended usage
 
-These are static, source-level dependency results for the supplied elaboration,
-not a synthesized gate-level netlist, a timing analysis, a complete CDC check,
-or a formal proof. Results depend on upstream Slang support, compile options,
-black boxes, parameters, and upstream analysis limitations. A missing path is
-not proof that a functional path cannot exist. Large designs can consume
-significant CPU, memory, and output; by default each request recompiles the design.
-
-The server runs with the invoking user's filesystem permissions and passes
-`design_args` directly to the native tools without a shell. Only expose it to
-trusted clients: Slang options and file lists can read local files or request
-output files. Review paths and arguments before running untrusted inputs.
+By default each request recompiles the design which takes time. Instead, create
+a github action that on every push to main rebuilds the netlist and stores it in
+an area accessible to all users of the design. Every request then simply needs
+to load the design.
